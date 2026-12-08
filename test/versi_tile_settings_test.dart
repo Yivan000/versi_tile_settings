@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:versi_tile_settings/versi_tile_settings.dart';
@@ -12,8 +13,18 @@ class _RecordingUi extends SettingsUi {
   /// The last widget built for each tile id.
   final details = <String, SettingTileWidget<dynamic>>{};
   final built = <SettingTileType, int>{};
-  SettingsLayoutDetails? layout;
-  final pages = <SettingsPageDetails>[];
+  ({List<SettingCategory> categories, ValueListenable<int> selectedIndex, void Function(int) select})? layout;
+  final pages = <({
+    SettingCategory category,
+    SettingCategory? parent,
+    List<SettingTileView> tiles,
+    double maxWidth,
+    Future<void> Function()? reset,
+  })>[];
+
+  /// A page shown instead of the selected category's (a subcategory's page,
+  /// as a framework shows it when its row is tapped).
+  final opened = ValueNotifier<Widget?>(null);
 
   void _record(SettingTileWidget<dynamic> tile) {
     details[tile.tile.id] = tile;
@@ -21,18 +32,35 @@ class _RecordingUi extends SettingsUi {
   }
 
   @override
-  Widget buildLayout(BuildContext context, SettingsLayoutDetails details) {
-    layout = details;
+  Widget buildLayout(
+    BuildContext context, {
+    required List<SettingCategory> categories,
+    required ValueListenable<int> selectedIndex,
+    required void Function(int index) select,
+    required Widget Function(int index) page,
+    required double categoryListWidth,
+  }) {
+    layout = (categories: categories, selectedIndex: selectedIndex, select: select);
     return ValueListenableBuilder<int>(
-      valueListenable: details.selectedIndex,
-      builder: (context, index, _) => details.buildPage(index),
+      valueListenable: selectedIndex,
+      builder: (context, index, _) => ValueListenableBuilder<Widget?>(
+        valueListenable: opened,
+        builder: (context, open, _) => open ?? page(index),
+      ),
     );
   }
 
   @override
-  Widget buildPage(BuildContext context, SettingsPageDetails details) {
-    pages.add(details);
-    return Column(children: [for (final entry in details.tiles) entry.child]);
+  Widget buildPage(
+    BuildContext context, {
+    required SettingCategory category,
+    SettingCategory? parent,
+    required List<SettingTileView> tiles,
+    required double maxWidth,
+    Future<void> Function()? reset,
+  }) {
+    pages.add((category: category, parent: parent, tiles: tiles, maxWidth: maxWidth, reset: reset));
+    return Column(children: tiles);
   }
 
   @override
@@ -46,6 +74,7 @@ class _RecordingUi extends SettingsUi {
     SettingTileType.code.builder = _RecordedTile.new;
     SettingTileType.legend.builder = _RecordedTile.new;
     SettingTileType.formula.builder = _RecordedTile.new;
+    SettingTileType.subcategory.builder = _RecordedTile.new;
     SettingTileType.toggle.builder = _RecordedTile.new;
     SettingTileType.text.builder = _RecordedTile.new;
     SettingTileType.numberField.builder = _RecordedTile.new;
@@ -69,7 +98,7 @@ class _RecordingUi extends SettingsUi {
 }
 
 /// Text "id=value", recorded in the selected [_RecordingUi].
-class _RecordedTile<V> extends StatelessWidget with SettingTileWidget<V> {
+class _RecordedTile<T> extends StatelessWidget with SettingTileWidget<T> {
   const _RecordedTile({
     required this.tile,
     required this.value,
@@ -81,13 +110,13 @@ class _RecordedTile<V> extends StatelessWidget with SettingTileWidget<V> {
   @override
   final SettingTile tile;
   @override
-  final V value;
+  final T value;
   @override
   final bool enabled;
   @override
-  final ValueChanged<V>? onChanged;
+  final ValueChanged<T>? onChanged;
   @override
-  final ValueChanged<V>? onChanging;
+  final ValueChanged<T>? onChanging;
 
   @override
   Widget build(BuildContext context) {
@@ -96,11 +125,11 @@ class _RecordedTile<V> extends StatelessWidget with SettingTileWidget<V> {
   }
 }
 
-Future<void> _pump(WidgetTester tester, Map<SettingCategory, List<SettingTile>> map) async {
+Future<void> _pump(WidgetTester tester, List<SettingCategory> categories) async {
   await tester.pumpWidget(
     Directionality(
       textDirection: TextDirection.ltr,
-      child: SettingsActivity(settingsMap: map),
+      child: SettingsActivity(settings: categories),
     ),
   );
 }
@@ -167,11 +196,10 @@ void main() {
       expect(live.getValue(), 7);
     });
 
-    test('titles default to the id; categories compare by id', () {
+    test('titles default to the id', () {
       expect(const SettingTile<bool>(type: SettingTileType.toggle, id: 'a', defaultval: false).hasOwnTitle, isFalse);
       expect(const SettingTile.heading('a', title: 'A').hasOwnTitle, isTrue);
       expect(const SettingTile.description('a').hasOwnTitle, isFalse);
-      expect(const SettingCategory(id: 'c', title: 'One'), const SettingCategory(id: 'c', title: 'Two'));
       expect(const SettingCategory(id: 'c').title, 'c');
     });
   });
@@ -329,17 +357,20 @@ void main() {
     });
 
     testWidgets('the new types reach their builders with their value types', (tester) async {
-      await _pump(tester, {
-        const SettingCategory(id: 'page'): [
-          const SettingTile<int?>(type: SettingTileType.integerField, id: 'pageInt', defaultval: 3),
-          const SettingTile<List<String>>(type: SettingTileType.textChips, id: 'pageChips', defaultval: ['x']),
-          const SettingTile<SettingTimeRange>(
-            type: SettingTileType.timeRange,
-            id: 'pageHours',
-            defaultval: SettingTimeRange.allDay,
-          ),
-        ],
-      });
+      await _pump(tester, const [
+        SettingCategory(
+          id: 'page',
+          tiles: [
+            SettingTile<int?>(type: SettingTileType.integerField, id: 'pageInt', defaultval: 3),
+            SettingTile<List<String>>(type: SettingTileType.textChips, id: 'pageChips', defaultval: ['x']),
+            SettingTile<SettingTimeRange>(
+              type: SettingTileType.timeRange,
+              id: 'pageHours',
+              defaultval: SettingTimeRange.allDay,
+            ),
+          ],
+        ),
+      ]);
       expect(ui.details['pageInt'], isA<SettingTileWidget<int?>>());
       expect(ui.details['pageChips'], isA<SettingTileWidget<List<String>>>());
       expect(ui.details['pageHours']!.value, SettingTimeRange.allDay);
@@ -398,23 +429,36 @@ void main() {
 
     testWidgets('pages get tile entries and a category reset only with showReset', (tester) async {
       var resets = 0;
-      await _pump(tester, {
-        SettingCategory(id: 'page', showReset: true, onReset: () => resets++): const [
-          SettingTile<bool>(type: SettingTileType.toggle, id: 'pageOn', key: 'pageOn', defaultval: false, showReset: true),
-          SettingTile<bool>(type: SettingTileType.toggle, id: 'pageHidden', key: 'pageHidden', defaultval: false, isVisible: false),
-        ],
-      });
+      await _pump(tester, [
+        SettingCategory(
+          id: 'page',
+          showReset: true,
+          onReset: () => resets++,
+          tiles: [
+            const SettingTile<bool>(type: SettingTileType.toggle, id: 'pageOn', key: 'pageOn', defaultval: false, showReset: true),
+            const SettingTile<bool>(type: SettingTileType.toggle, id: 'pageHidden', key: 'pageHidden', defaultval: false, isVisible: false),
+            SettingTile.subcategory(
+              const SettingCategory(
+                id: 'pageMore',
+                tiles: [SettingTile<bool>(type: SettingTileType.toggle, id: 'pageMoreOn', key: 'pageMoreOn', defaultval: false)],
+              ),
+            ),
+          ],
+        ),
+      ]);
       final page = ui.pages.last;
-      expect(page.tiles.map((entry) => entry.tile.id), ['pageOn']);
-      expect(page.tiles.single.enabled, isTrue);
+      expect(page.tiles.map((view) => view.tile.id), ['pageOn', 'pageMore']);
+      expect(page.tiles.first.enabled, isTrue);
       await storage.set('pageOn', true);
       await storage.set('pageHidden', true);
+      await storage.set('pageMoreOn', true);
       await page.reset!();
       expect(storage.containsKey('pageOn'), isFalse);
       expect(storage.containsKey('pageHidden'), isFalse); // hidden tiles of the category reset too
+      expect(storage.containsKey('pageMoreOn'), isFalse); // and its subcategories' tiles
       expect(resets, 1);
 
-      await _pump(tester, {const SettingCategory(id: 'other'): const []});
+      await _pump(tester, const [SettingCategory(id: 'other')]);
       expect(ui.pages.last.reset, isNull);
     });
   });
@@ -423,7 +467,7 @@ void main() {
     testWidgets('a clear error when no framework is set', (tester) async {
       SettingsUi.debugReset();
       expect(SettingsUi.maybeFramework, isNull);
-      await _pump(tester, {const SettingCategory(id: 'page'): const []});
+      await _pump(tester, const [SettingCategory(id: 'page')]);
       final error = tester.takeException();
       expect(error, isA<FlutterError>());
       expect('$error', contains('SettingsUi.framework = MaterialSettingsUi()'));
@@ -433,7 +477,7 @@ void main() {
       expect(SettingTileType.values.every((type) => type.hasBuilder), isTrue);
       SettingTileType.heading.builder = ({required tile, required value, required enabled, onChanged, onChanging}) =>
           Text('custom ${tile.id}');
-      await _pump(tester, {const SettingCategory(id: 'page'): const [SettingTile.heading('pageTitle')]});
+      await _pump(tester, const [SettingCategory(id: 'page', tiles: [SettingTile.heading('pageTitle')])]);
       expect(find.text('custom pageTitle'), findsOneWidget);
       expect(ui.details, isEmpty);
       SettingsUi.debugReset();
@@ -443,17 +487,20 @@ void main() {
 
   group('dispatch', () {
     testWidgets('each type reaches its builder with a converted value', (tester) async {
-      await _pump(tester, {
-        const SettingCategory(id: 'page'): [
-          const SettingTile.heading('pageHeading'),
-          const SettingTile<bool>(type: SettingTileType.toggle, id: 'pageToggle', defaultval: true),
-          const SettingTile<double?>(type: SettingTileType.numberField, id: 'pageNumber', defaultval: null),
-          const SettingTile<List<String>>(type: SettingTileType.multiChoice, id: 'pageChips', defaultval: ['a']),
-          const SettingTile<int>(type: SettingTileType.integerSlider, id: 'pageInt', defaultval: 3),
-          const SettingTile<double>(type: SettingTileType.percentageSlider, id: 'pagePercent', defaultval: 0.5),
-          const SettingTile<String>(type: SettingTileType.code, id: 'pageCode', defaultval: 'x = 1'),
-        ],
-      });
+      await _pump(tester, const [
+        SettingCategory(
+          id: 'page',
+          tiles: [
+            SettingTile.heading('pageHeading'),
+            SettingTile<bool>(type: SettingTileType.toggle, id: 'pageToggle', defaultval: true),
+            SettingTile<double?>(type: SettingTileType.numberField, id: 'pageNumber', defaultval: null),
+            SettingTile<List<String>>(type: SettingTileType.multiChoice, id: 'pageChips', defaultval: ['a']),
+            SettingTile<int>(type: SettingTileType.integerSlider, id: 'pageInt', defaultval: 3),
+            SettingTile<double>(type: SettingTileType.percentageSlider, id: 'pagePercent', defaultval: 0.5),
+            SettingTile<String>(type: SettingTileType.code, id: 'pageCode', defaultval: 'x = 1'),
+          ],
+        ),
+      ]);
       expect(ui.details['pageToggle']!.value, isTrue);
       expect(ui.details['pageNumber']!.value, isNull);
       expect(ui.details['pageChips']!.value, ['a']);
@@ -466,29 +513,32 @@ void main() {
 
     testWidgets('commits run modifyToValue, onChanged and storage', (tester) async {
       final seen = <Object?>[];
-      await _pump(tester, {
-        const SettingCategory(id: 'page'): [
-          SettingTile<int>(
-            type: SettingTileType.integerSlider,
-            id: 'pageCount',
-            key: 'pageCount',
-            defaultval: 0,
-            max: 10,
-            modifyToValue: (v) async => (v as int) * 10,
-            onChanged: (v) {
-              seen.add(v);
-              return true;
-            },
-          ),
-          SettingTile<bool>(
-            type: SettingTileType.toggle,
-            id: 'pageLocked',
-            key: 'pageLocked',
-            defaultval: false,
-            onChanged: (_) => false,
-          ),
-        ],
-      });
+      await _pump(tester, [
+        SettingCategory(
+          id: 'page',
+          tiles: [
+            SettingTile<int>(
+              type: SettingTileType.integerSlider,
+              id: 'pageCount',
+              key: 'pageCount',
+              defaultval: 0,
+              max: 10,
+              modifyToValue: (v) async => (v as int) * 10,
+              onChanged: (v) {
+                seen.add(v);
+                return true;
+              },
+            ),
+            SettingTile<bool>(
+              type: SettingTileType.toggle,
+              id: 'pageLocked',
+              key: 'pageLocked',
+              defaultval: false,
+              onChanged: (_) => false,
+            ),
+          ],
+        ),
+      ]);
       final slider = ui.details['pageCount']! as SettingTileWidget<double>;
       slider.onChanged!(3.6); // rounded to 4 by the slider logic, then modified
       await tester.pump();
@@ -503,17 +553,20 @@ void main() {
     });
 
     testWidgets('disabled tiles get no commit callbacks', (tester) async {
-      await _pump(tester, {
-        const SettingCategory(id: 'page'): [
-          SettingTile<double>(
-            type: SettingTileType.decimalSlider,
-            id: 'pageSlider',
-            defaultval: 1,
-            enabled: false,
-            onChanging: (_) {},
-          ),
-        ],
-      });
+      await _pump(tester, [
+        SettingCategory(
+          id: 'page',
+          tiles: [
+            SettingTile<double>(
+              type: SettingTileType.decimalSlider,
+              id: 'pageSlider',
+              defaultval: 1,
+              enabled: false,
+              onChanging: (_) {},
+            ),
+          ],
+        ),
+      ]);
       final d = ui.details['pageSlider']!;
       expect(d.enabled, isFalse);
       expect(d.onChanged, isNull);
@@ -522,35 +575,35 @@ void main() {
 
     testWidgets('prerequisites disable or hide tiles', (tester) async {
       await storage.set('pageMaster', false);
-      await _pump(tester, {
-        const SettingCategory(id: 'page'): const [
-          SettingTile<bool>(type: SettingTileType.toggle, id: 'pageMaster', key: 'pageMaster', defaultval: false),
-          SettingTile<bool>(
-            type: SettingTileType.toggle,
-            id: 'pageGreyed',
-            defaultval: false,
-            prerequisiteIdCategory: 'page',
-            prerequisiteIdTile: 'pageMaster',
-          ),
-          SettingTile<bool>(
-            type: SettingTileType.toggle,
-            id: 'pageGone',
-            defaultval: false,
-            prerequisiteIdCategory: 'page',
-            prerequisiteIdTile: 'pageMaster',
-            prerequisiteHiddenStatus: SettingPrerequisiteHiddenStatus.gone,
-          ),
-          SettingTile<bool>(
-            type: SettingTileType.toggle,
-            id: 'pageInverse',
-            defaultval: false,
-            prerequisiteIdCategory: 'page',
-            prerequisiteIdTile: 'pageMaster',
-            prerequisiteIsInversed: true,
-          ),
-          SettingTile<bool>(type: SettingTileType.toggle, id: 'pageHidden', defaultval: false, isVisible: false),
-        ],
-      });
+      await _pump(tester, const [
+        SettingCategory(
+          id: 'page',
+          tiles: [
+            SettingTile<bool>(type: SettingTileType.toggle, id: 'pageMaster', key: 'pageMaster', defaultval: false),
+            SettingTile<bool>(
+              type: SettingTileType.toggle,
+              id: 'pageGreyed',
+              defaultval: false,
+              prerequisiteId: 'pageMaster',
+            ),
+            SettingTile<bool>(
+              type: SettingTileType.toggle,
+              id: 'pageGone',
+              defaultval: false,
+              prerequisiteId: 'pageMaster',
+              prerequisiteHiddenStatus: SettingPrerequisiteHiddenStatus.gone,
+            ),
+            SettingTile<bool>(
+              type: SettingTileType.toggle,
+              id: 'pageInverse',
+              defaultval: false,
+              prerequisiteId: 'pageMaster',
+              prerequisiteIsInversed: true,
+            ),
+            SettingTile<bool>(type: SettingTileType.toggle, id: 'pageHidden', defaultval: false, isVisible: false),
+          ],
+        ),
+      ]);
       expect(ui.details['pageGreyed']!.enabled, isFalse);
       expect(find.textContaining('pageGone'), findsNothing);
       expect(ui.details['pageInverse']!.enabled, isTrue);
@@ -566,18 +619,21 @@ void main() {
     testWidgets('live tiles rebuild alone from their listenable', (tester) async {
       final feed = ValueNotifier<String>('idle');
       addTearDown(feed.dispose);
-      await _pump(tester, {
-        const SettingCategory(id: 'page'): [
-          const SettingTile.heading('pageHeading'),
-          SettingTile<String>(
-            type: SettingTileType.keyValue,
-            id: 'pageStatus',
-            defaultval: '',
-            listenable: feed,
-            read: () => feed.value,
-          ),
-        ],
-      });
+      await _pump(tester, [
+        SettingCategory(
+          id: 'page',
+          tiles: [
+            const SettingTile.heading('pageHeading'),
+            SettingTile<String>(
+              type: SettingTileType.keyValue,
+              id: 'pageStatus',
+              defaultval: '',
+              listenable: feed,
+              read: () => feed.value,
+            ),
+          ],
+        ),
+      ]);
       expect(find.text('pageStatus=idle'), findsOneWidget);
       final headings = ui.built[SettingTileType.heading];
       feed.value = 'running';
@@ -588,12 +644,15 @@ void main() {
 
     testWidgets('layout selects categories and runs onTap', (tester) async {
       var tapped = 0;
-      await _pump(tester, {
-        const SettingCategory(id: 'first'): const [SettingTile.heading('firstHeading')],
-        SettingCategory(id: 'second', onTap: () => tapped++, description: 'Second page'): const [
-          SettingTile.heading('secondHeading'),
-        ],
-      });
+      await _pump(tester, [
+        const SettingCategory(id: 'first', tiles: [SettingTile.heading('firstHeading')]),
+        SettingCategory(
+          id: 'second',
+          onTap: () => tapped++,
+          description: 'Second page',
+          tiles: const [SettingTile.heading('secondHeading')],
+        ),
+      ]);
       expect(ui.layout!.categories.map((c) => c.id), ['first', 'second']);
       expect(find.text('firstHeading=null'), findsOneWidget);
       ui.layout!.select(1);
@@ -603,6 +662,82 @@ void main() {
       expect(find.text('secondHeading=null'), findsOneWidget);
       expect(ui.pages.last.category.description, 'Second page');
       expect(ui.pages.last.maxWidth, 800);
+      expect(ui.pages.last.parent, isNull);
+    });
+  });
+
+  group('subcategories', () {
+    final advanced = SettingCategory(
+      id: 'cameraAdvanced',
+      title: 'Advanced',
+      description: 'Sensor timing',
+      tiles: [
+        const SettingTile<bool>(type: SettingTileType.toggle, id: 'cameraAdvancedHdr', key: 'hdr', defaultval: false),
+        SettingTile.subcategory(
+          const SettingCategory(
+            id: 'cameraAdvancedDebug',
+            tiles: [SettingTile<bool>(type: SettingTileType.toggle, id: 'cameraAdvancedDebugLog', defaultval: false)],
+          ),
+        ),
+      ],
+    );
+    final camera = SettingCategory(
+      id: 'camera',
+      title: 'Camera',
+      tiles: [
+        const SettingTile.heading('cameraImage'),
+        SettingTile.subcategory(advanced, subtitle: 'Timing and HDR'),
+        const SettingTile<bool>(
+          type: SettingTileType.toggle,
+          id: 'cameraTonemap',
+          defaultval: false,
+          prerequisiteId: 'cameraAdvancedHdr', // a tile on the subcategory's page
+        ),
+      ],
+    );
+
+    test('a subcategory tile takes the category\'s id, title and icon and has no value', () {
+      final row = camera.tiles[1];
+      expect(row.type, SettingTileType.subcategory);
+      expect(row.id, 'cameraAdvanced');
+      expect(row.title, 'Advanced');
+      expect(row.subtitle, 'Timing and HDR');
+      expect(row.category, same(advanced));
+      expect(row.canReset, isFalse);
+      expect(camera.subcategories.map((c) => c.id), ['cameraAdvanced', 'cameraAdvancedDebug']);
+      expect(camera.allTiles.map((t) => t.id), [
+        'cameraImage',
+        'cameraAdvanced',
+        'cameraAdvancedHdr',
+        'cameraAdvancedDebug',
+        'cameraAdvancedDebugLog',
+        'cameraTonemap',
+      ]);
+    });
+
+    testWidgets('the row is a tile on the parent page; its page opens with the parent', (tester) async {
+      await _pump(tester, [camera]);
+      expect(find.text('cameraAdvanced=null'), findsOneWidget);
+      expect(ui.details['cameraAdvanced']!.onChanged, isNull);
+
+      final scope = SettingsList.of(tester.element(find.text('cameraAdvanced=null')));
+      expect(scope.category('cameraAdvancedDebug').tiles.single.id, 'cameraAdvancedDebugLog');
+      expect(scope.parentOf(advanced)?.id, 'camera');
+      ui.opened.value = scope.page(advanced);
+      await tester.pump();
+      expect(find.text('cameraAdvancedHdr=false'), findsOneWidget);
+      expect(ui.pages.last.category.description, 'Sensor timing');
+      expect(ui.pages.last.parent?.id, 'camera');
+      expect(ui.pages.last.tiles.map((view) => view.tile.id), ['cameraAdvancedHdr', 'cameraAdvancedDebug']);
+    });
+
+    testWidgets('prerequisites find tiles in subcategories by id', (tester) async {
+      await _pump(tester, [camera]);
+      expect(ui.details['cameraTonemap']!.enabled, isFalse);
+      await storage.set('hdr', true);
+      await tester.pump();
+      expect(ui.details['cameraTonemap']!.enabled, isTrue);
+      expect(SettingsList.of(tester.element(find.text('cameraTonemap=false'))).getSettings('cameraAdvancedHdr'), isTrue);
     });
   });
 }

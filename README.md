@@ -11,10 +11,10 @@ versi_tile_settings/         core: model, storage, SettingsActivity, framework i
     src/setting_tile.dart    SettingCategory, SettingTile, SettingTileType (with its widget builder),
                              SettingTileWidget (mixin of tile widgets), SettingAction, ...
     src/settings_storage.dart SettingsStorage, MemorySettingsStorage, SharedPreferencesSettingsStorage
-    src/settings_map.dart    SettingsMap (lookups by id)
+    src/settings_list.dart   SettingsList (lookups by id, subcategory pages)
     src/utils.dart           onPlatform, isDesktopPlatform, tickDecimals, formatSettingNumber
     src/ui/                  UI plumbing shared by every framework
-      settings_ui.dart       SettingsUi (framework: layout, page, setTileBuilders), *Details
+      settings_ui.dart       SettingsUi (framework: layout, page, setTileBuilders)
       settings_activity.dart SettingsActivity, SettingsCategoryPage
       setting_tile_view.dart SettingTileView (value reading, commit chain)
       tile_logic.dart        SettingSliderLogic, SettingNumberFieldLogic, choice helpers, runSettingAction
@@ -52,9 +52,9 @@ void main() async {
 
 ## A screen
 
-`SettingsActivity` takes a `Map<SettingCategory, List<SettingTile>>`, usually
-built inline in a `build` method. Categories become the list on the left;
-each category's tiles are its page.
+`SettingsActivity` takes its `settings` as a `List<SettingCategory>`, usually built inline in a
+`build` method. Categories become the list on the left; each category's
+`tiles` are its page.
 
 ```dart
 class CameraSettingsScreen extends StatelessWidget {
@@ -65,53 +65,84 @@ class CameraSettingsScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
       body: SettingsActivity(
-        settingsMap: {
+        settings: const [
           SettingCategory(
             id: 'camera1',
             title: 'Camera 1',
             icon: Icons.camera_alt,
             description: 'Exposure and focus of the left camera.',
-          ): [
-            const SettingTile.heading('camera1Image', title: 'Image'),
-            const SettingTile<double>(
-              type: .decimalSlider,
-              id: 'camera1Exposure',
-              key: 'camera1Exposure',
-              title: 'Exposure',
-              defaultval: 10,
-              min: 1,
-              max: 50,
-              step: 0.5,
-              unit: 'ms',
-            ),
-            const SettingTile<bool>(
-              type: .toggle,
-              id: 'camera1AutoFocus',
-              key: 'camera1AutoFocus',
-              title: 'Auto focus',
-              defaultval: true,
-            ),
-          ],
-          const SettingCategory(id: 'about', title: 'About', icon: Icons.info_outline): const [
-            SettingTile.description('aboutVersion', title: 'Version', subtitle: '1.0.0'),
-          ],
-        },
+            tiles: [
+              SettingTile.heading('camera1Image', title: 'Image'),
+              SettingTile<double>(
+                type: .decimalSlider,
+                id: 'camera1Exposure',
+                key: 'camera1Exposure',
+                title: 'Exposure',
+                defaultval: 10,
+                min: 1,
+                max: 50,
+                step: 0.5,
+                unit: 'ms',
+              ),
+              SettingTile<bool>(
+                type: .toggle,
+                id: 'camera1AutoFocus',
+                key: 'camera1AutoFocus',
+                title: 'Auto focus',
+                defaultval: true,
+              ),
+            ],
+          ),
+          SettingCategory(
+            id: 'about',
+            title: 'About',
+            icon: Icons.info_outline,
+            tiles: [SettingTile.description('aboutVersion', title: 'Version', subtitle: '1.0.0')],
+          ),
+        ],
       ),
     );
   }
 }
 ```
 
-`SettingCategory` compares by `id`, so rebuilding the map on every build keeps
-the selected page. (That also means a category cannot be a key of a `const`
-map literal; make the map non-const and the category `const`.)
+Pages are keyed by category id, so rebuilding the categories on every build
+keeps open pages and their state.
+
+### Subcategories
+
+A `SettingTile.subcategory` is a row on a page that opens another
+`SettingCategory`'s page (with a way back to the parent). It sits among the
+other tiles in page order, and subcategories nest to any depth:
+
+```dart
+SettingCategory(id: 'camera1', title: 'Camera 1', tiles: [
+  const SettingTile.heading('camera1Image', title: 'Image'),
+  ...,
+  SettingTile.subcategory(
+    const SettingCategory(
+      id: 'camera1Advanced',
+      title: 'Advanced',
+      icon: Icons.tune,
+      description: 'Sensor timing and HDR.',
+      tiles: [...],
+    ),
+    subtitle: 'Sensor timing, HDR',
+  ),
+]),
+```
+
+The row takes the category's id, title and icon. Like any tile it can be
+hidden (`isVisible`), disabled (`enabled`) or depend on a prerequisite. A
+category's "Reset to defaults" button also resets its subcategories' tiles.
 
 ### Id convention
 
 Ids are camelCase and *start with their category's id*: category `camera1`,
-tiles `camera1Exposure`, `camera1AutoFocus`. Ids must be unique on a screen;
+tiles `camera1Exposure`, `camera1AutoFocus`, subcategory `camera1Advanced`.
+Ids must be unique on a screen, across all categories and subcategories;
 they keep each tile's widget state across rebuilds and are how prerequisites
-refer to tiles. When a tile is key-stored, using the id as the key is a good
+and `SettingsList.of(context).getSettings(id)` find tiles. When a tile is key-stored, using the id as the key is a good
 default.
 
 ## Value ownership
@@ -200,7 +231,7 @@ SettingTile<bool>(type: .toggle, id: 'camera1Lights', title: 'Lights',
 
 ## Prerequisites
 
-A tile can depend on another tile's bool value:
+A tile can depend on another tile's bool value, on any page of the screen:
 
 ```dart
 const SettingTile<double>(
@@ -208,8 +239,7 @@ const SettingTile<double>(
   id: 'camera1FocusDistance',
   key: 'camera1FocusDistance',
   defaultval: 30,
-  prerequisiteIdCategory: 'camera1',
-  prerequisiteIdTile: 'camera1AutoFocus',
+  prerequisiteId: 'camera1AutoFocus',
   prerequisiteIsInversed: true,                      // enabled while auto focus is OFF
   prerequisiteHiddenStatus: .disabled,               // or .gone to hide it, .nothing to ignore
 )
@@ -271,10 +301,10 @@ A tile with `showReset: true` gets a reset button beside it; a category with
 (with a confirmation), and `onReset` for anything else the screen keeps:
 
 ```dart
-SettingCategory(id: 'time', title: 'Time', showReset: true, onReset: model.resetTimeFilters): [
+SettingCategory(id: 'time', title: 'Time', showReset: true, onReset: model.resetTimeFilters, tiles: [
   const SettingTile<int?>(type: .integerField, id: 'timeMaxDays', key: 'timeMaxDays',
       title: 'Most days a week', defaultval: 5, showReset: true),
-],
+]),
 ```
 
 Both call `SettingTile.reset()`: `onChanged` hears `defaultval` (so
@@ -405,12 +435,18 @@ draws.
    ```dart
    class FluentSettingsUi extends SettingsUi {
      @override
-     Widget buildLayout(BuildContext context, SettingsLayoutDetails d) =>
-         NavigationView(/* panes from d.categories, d.selectedIndex, d.select, d.buildPage */);
+     Widget buildLayout(BuildContext context,
+             {required List<SettingCategory> categories, required ValueListenable<int> selectedIndex,
+              required void Function(int index) select, required Widget Function(int index) page,
+              required double categoryListWidth}) =>
+         NavigationView(/* panes from categories, selectedIndex, select, page */);
 
      @override
-     Widget buildPage(BuildContext context, SettingsPageDetails d) =>
-         ScaffoldPage.scrollable(children: d.tiles /* + d.category.description, floatingAction */);
+     Widget buildPage(BuildContext context,
+             {required SettingCategory category, SettingCategory? parent,
+              required List<SettingTileView> tiles, required double maxWidth,
+              Future<void> Function()? reset}) =>
+         ScaffoldPage.scrollable(children: tiles /* + category.description, floatingAction, back to parent */);
 
      @override
      void setTileBuilders() {
@@ -419,6 +455,8 @@ draws.
        SettingTileType.decimalSlider.builder = FluentSliderTile.new;
        SettingTileType.percentageSlider.builder = FluentSliderTile.new;
        // ... one line per SettingTileType (heading, numberField, ...)
+       // The subcategory row pushes SettingsList.of(context).page(tile.category!)
+       // over the current page, then calls tile.category!.onTap().
      }
    }
    ```

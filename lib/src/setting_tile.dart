@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
-import 'settings_map.dart';
+import 'settings_list.dart';
 import 'settings_storage.dart';
 import 'ui/settings_activity.dart';
 import 'ui/setting_tile_view.dart';
@@ -17,47 +17,55 @@ import 'utils.dart';
 /// treat it as "no icon" and leave the icon's space out.
 const kEmptyIcon = IconData(0x0020);
 
-/// One entry in the category list on the left of a [SettingsActivity], and
-/// the page of tiles shown when it is selected.
-///
-/// Categories are the keys of [SettingsActivity.settingsMap]:
+/// A page of [tiles]: an entry in the category list on the left of a
+/// [SettingsActivity] ([SettingsActivity.settings]), or a subcategory
+/// opened from a row on its parent's page ([SettingTile.subcategory]).
 ///
 /// ```dart
-/// SettingsActivity(settingsMap: {
+/// SettingsActivity(settings: [
 ///   SettingCategory(
 ///     id: 'camera1',
 ///     title: 'Camera 1',
 ///     icon: Icons.camera_alt,
 ///     description: 'Exposure and focus of the left camera.',
-///   ): [
-///     SettingTile<double>(type: .decimalSlider, id: 'camera1Exposure', ...),
-///   ],
-/// })
+///     tiles: [
+///       SettingTile<double>(type: .decimalSlider, id: 'camera1Exposure', ...),
+///       SettingTile.subcategory(SettingCategory(
+///         id: 'camera1Advanced',
+///         title: 'Advanced',
+///         tiles: [...],
+///       )),
+///     ],
+///   ),
+/// ])
 /// ```
-///
-/// Two categories are equal when their [id]s are equal, so a screen can build
-/// new [SettingCategory] objects on every build and keep the selected page.
 class SettingCategory {
   /// Unique id of the category within its screen (for example `camera1`).
   ///
   /// Tiles of this category use it as the prefix of their ids
-  /// (`camera1Exposure`), and [SettingTile.prerequisiteIdCategory] refers to
-  /// it.
+  /// (`camera1Exposure`); a subcategory's id starts with its parent's
+  /// (`camera1Advanced`). It keys the category's page, so the page keeps its
+  /// state when the screen rebuilds.
   final String id;
 
-  /// Icon shown before [title] in the category list. [kEmptyIcon] (the
-  /// default) shows none.
+  /// The page's tiles, in page order. A [SettingTile.subcategory] among them
+  /// is a row that opens a subcategory's page.
+  final List<SettingTile> tiles;
+
+  /// Icon shown before [title] in the category list and on a subcategory's
+  /// row. [kEmptyIcon] (the default) shows none.
   final IconData icon;
 
-  /// Called after the user selects this category (after its page is shown).
+  /// Called after the user opens this category (after its page is shown).
   final void Function() onTap;
 
   /// False hides the category from the list. Its page can still be the first
-  /// one shown through [SettingsActivity.defaultCategoryIndex].
+  /// one shown through [SettingsActivity.defaultCategoryIndex]. To hide a
+  /// subcategory, hide its row ([SettingTile.isVisible]).
   final bool isVisible;
 
-  /// Name in the category list and at the top of the page on narrow screens.
-  /// Defaults to [id].
+  /// Name in the category list (or on a subcategory's row) and at the top
+  /// of the page. Defaults to [id].
   final String title;
 
   /// Shown under the category's title at the top of its page.
@@ -69,9 +77,9 @@ class SettingCategory {
   final SettingAction? floatingAction;
 
   /// Shows a "Reset to defaults" button at the end of the page, which (after
-  /// a confirmation) resets every tile of the category ([SettingTile.reset]
-  /// of each tile with a value, without [SettingTile.read], that is enabled)
-  /// and then calls [onReset].
+  /// a confirmation) resets every tile of the category and of its
+  /// subcategories ([SettingTile.reset] of each tile with a value, without
+  /// [SettingTile.read], that is enabled) and then calls [onReset].
   final bool showReset;
 
   /// Called after the category's reset button reset its tiles: reset
@@ -81,6 +89,7 @@ class SettingCategory {
   /// Creates a category; [title] defaults to [id].
   const SettingCategory({
     required this.id,
+    this.tiles = const [],
     this.icon = kEmptyIcon,
     this.onTap = _noop,
     this.isVisible = true,
@@ -91,13 +100,25 @@ class SettingCategory {
     this.onReset,
   }) : title = title ?? id;
 
-  // Categories are rebuilt on every build of a screen; compare them by id so
-  // the selected page survives that.
-  @override
-  bool operator ==(Object other) => other is SettingCategory && other.id == id;
+  /// [tiles], each followed by the tiles of the subcategory it opens (all
+  /// the way down), in page order.
+  Iterable<SettingTile> get allTiles sync* {
+    for (final tile in tiles) {
+      yield tile;
+      final subcategory = tile.category;
+      if (subcategory != null) yield* subcategory.allTiles;
+    }
+  }
 
-  @override
-  int get hashCode => id.hashCode;
+  /// The subcategories that [tiles] open (all the way down).
+  Iterable<SettingCategory> get subcategories sync* {
+    for (final tile in tiles) {
+      final subcategory = tile.category;
+      if (subcategory == null) continue;
+      yield subcategory;
+      yield* subcategory.subcategories;
+    }
+  }
 
   @override
   String toString() => 'SettingCategory($id)';
@@ -122,7 +143,7 @@ class SettingCategory {
 /// ```dart
 /// SettingTileType.toggle.builder = ToggleTile.new;
 /// ```
-enum SettingTileType<V> {
+enum SettingTileType<T> {
   // ---------------------------------------------------------------- layout
   /// Small capitals section label ([SettingTile.title]). With
   /// [SettingTile.onTap] it is a tappable row instead (with
@@ -157,6 +178,14 @@ enum SettingTileType<V> {
 
   /// LaTeX formulas, one per line. Value: `List<String>`.
   formula<List<String>>(),
+
+  /// A row that opens the page of a subcategory ([SettingTile.category]):
+  /// its [SettingCategory.icon], [SettingTile.title] and
+  /// [SettingTile.subtitle]. The framework shows the page from
+  /// [SettingsList.page] (with a way back to the parent page) and then calls
+  /// [SettingCategory.onTap]. Create it with [SettingTile.subcategory]. No
+  /// value.
+  subcategory<void>(),
 
   // ---------------------------------------------------------------- values
   /// On / off switch. Value: bool. [SettingTile.icon] is shown before it.
@@ -261,19 +290,30 @@ enum SettingTileType<V> {
   /// There is no getter: [build] draws a tile with it. (Reading it through
   /// `tile.type`, whose static type is `SettingTileType<dynamic>`, would fail
   /// Dart's covariance check.)
-  set builder(SettingTileBuilder<V>? builder) =>
+  set builder(SettingTileBuilder<T>? builder) =>
       builder == null ? _builders.remove(this) : _builders[this] = builder;
 
   /// Whether tiles of this type have a value (false for headings, buttons,
   /// charts and the other `void` types, which get no commit callbacks).
   bool get hasValue => switch (this) {
-    heading || description || message || table || legend || buttons || canvas || lineChart => false,
+    heading ||
+    description ||
+    message ||
+    table ||
+    legend ||
+    subcategory ||
+    buttons ||
+    canvas ||
+    lineChart => false,
     _ => true,
   };
 
   /// Whether this is one of the three slider types, whose [build] callbacks
   /// take the slider position (see [SettingSliderLogic]).
-  bool get isSlider => this == integerSlider || this == decimalSlider || this == percentageSlider;
+  bool get isSlider =>
+      this == integerSlider ||
+      this == decimalSlider ||
+      this == percentageSlider;
 
   /// The widget of [tile] with the stored [value], drawn by [builder].
   ///
@@ -289,10 +329,10 @@ enum SettingTileType<V> {
     SettingTile tile, {
     required Object? value,
     required bool enabled,
-    ValueChanged<Object?>? onChanged,
-    ValueChanged<Object?>? onChanging,
+    void Function(Object?)? onChanged,
+    void Function(Object?)? onChanging,
   }) {
-    final builder = _builders[this] as SettingTileBuilder<V>?;
+    final builder = _builders[this] as SettingTileBuilder<T>?;
     if (builder == null) {
       throw FlutterError.fromParts([
         ErrorSummary('No widget builder for SettingTileType.$name.'),
@@ -303,13 +343,17 @@ enum SettingTileType<V> {
       ]);
     }
     final logic = isSlider ? SettingSliderLogic(tile) : null;
-    ValueChanged<V>? callback(ValueChanged<Object?>? report) => !enabled || !hasValue || report == null
+    void Function(T)? callback(void Function(Object?)? report) =>
+        !enabled || !hasValue || report == null
         ? null
-        : (V next) => report(logic == null ? next : logic.output(next as double));
+        : (T next) =>
+              report(logic == null ? next : logic.output(next as double));
     return builder(
       tile: tile,
       // Sliders work on a double position, also for integerSlider tiles.
-      value: (isSlider ? (value as num?)?.toDouble() ?? tile.min ?? 0 : value) as V,
+      value:
+          (isSlider ? (value as num?)?.toDouble() ?? tile.min ?? 0 : value)
+              as T,
       enabled: enabled,
       onChanged: callback(onChanged),
       onChanging: callback(onChanging),
@@ -320,14 +364,13 @@ enum SettingTileType<V> {
 /// Creates the widget of one tile of a [SettingTileType] (see
 /// [SettingTileType.builder]): usually the constructor of a widget that mixes
 /// in [SettingTileWidget], for example `ToggleTile.new`.
-typedef SettingTileBuilder<V> =
-    Widget Function({
-      required SettingTile tile,
-      required V value,
-      required bool enabled,
-      ValueChanged<V>? onChanged,
-      ValueChanged<V>? onChanging,
-    });
+typedef SettingTileBuilder<T> = Widget Function({
+  required SettingTile tile,
+  required T value,
+  required bool enabled,
+  void Function(T)? onChanged,
+  void Function(T)? onChanging,
+});
 
 /// A widget that draws one tile of a [SettingTileType] whose value type is
 /// [V]: what every framework's tile widget receives from
@@ -361,14 +404,14 @@ typedef SettingTileBuilder<V> =
 /// ```
 ///
 /// `V` is `void` for types without a value.
-mixin SettingTileWidget<V> on Widget {
+mixin SettingTileWidget<T> on Widget {
   /// The tile description (title, subtitle, choices, range, ...).
   SettingTile get tile;
 
   /// The tile's current value ([SettingTile.getValue], converted to [V]).
   /// For live tiles ([SettingTile.listenable]) the widget is built again
   /// with each new value. Sliders: the slider position.
-  V get value;
+  T get value;
 
   /// [SettingTile.enabled] and the tile's prerequisite is met. Show the tile
   /// greyed out and ignore input when false.
@@ -378,16 +421,20 @@ mixin SettingTileWidget<V> on Widget {
   /// [SettingTile.onChanged] and stores it when that returns true. Null while
   /// the tile is disabled and for types without a value. Sliders: pass the
   /// slider position (it is rounded or snapped to the step first).
-  ValueChanged<V>? get onChanged;
+  void Function(T)? get onChanged;
 
   /// Sliders: reports a position while dragging ([SettingTile.onChanging]);
   /// null while disabled or when the tile has no [SettingTile.onChanging].
-  ValueChanged<V>? get onChanging;
+  void Function(T)? get onChanging;
 }
 
 /// Builds the widget of one choice of a choice tile
 /// ([SettingTile.choiceBuilder]) from its [value] and its [label].
-typedef SettingChoiceBuilder = Widget Function(BuildContext context, String value, String label);
+typedef SettingChoiceBuilder = Widget Function(
+  BuildContext context,
+  String value,
+  String label,
+);
 
 /// How serious a [SettingTileType.message] or [SettingTileType.description]
 /// is; picks its colour (and the message's default icon).
@@ -401,7 +448,7 @@ enum SettingSeverity {
   /// Something needs attention (tertiary colours).
   warning,
 
-  /// Something failed or blocks the user (error colours).
+  /// Something failed or blocks the user (error colors).
   error,
 }
 
@@ -525,7 +572,11 @@ class SettingLegendEntry {
   final SettingLegendShape shape;
 
   /// Creates a legend entry, a dot by default.
-  const SettingLegendEntry(this.label, this.color, {this.shape = SettingLegendShape.dot});
+  const SettingLegendEntry(
+    this.label,
+    this.color, {
+    this.shape = SettingLegendShape.dot,
+  });
 }
 
 /// One line of a [SettingLineChart].
@@ -700,10 +751,9 @@ class SettingTile<T> {
   /// The renderer; see [SettingTileType] for the value type it expects.
   final SettingTileType type;
 
-  /// Unique id within the category, camelCase and prefixed with the
-  /// category's id (for example `camera1Exposure`). Used to keep each tile's
-  /// widget state across rebuilds and by prerequisites
-  /// ([prerequisiteIdTile]).
+  /// Unique id on the screen, camelCase and prefixed with the category's id
+  /// (for example `camera1Exposure`). Used to keep each tile's widget state
+  /// across rebuilds and by prerequisites ([prerequisiteId]).
   final String id;
 
   /// Storage key ([SettingsStorage.instance]); empty keeps no value and
@@ -743,12 +793,9 @@ class SettingTile<T> {
   /// only the title and subtitle.
   final bool showIndicator;
 
-  /// Category id of the prerequisite tile: another tile's bool value that
-  /// enables this one. Set together with [prerequisiteIdTile].
-  final String? prerequisiteIdCategory;
-
-  /// Tile id of the prerequisite tile (see [prerequisiteIdCategory]).
-  final String? prerequisiteIdTile;
+  /// Id of the prerequisite tile: another tile on the screen (in any
+  /// category or subcategory) whose bool value enables this one.
+  final String? prerequisiteId;
 
   /// True enables this tile while the prerequisite is false instead.
   final bool prerequisiteIsInversed;
@@ -759,7 +806,7 @@ class SettingTile<T> {
   /// Called with each new value (after [modifyToValue]). Return `true` to
   /// store it under [key] (ignored without one), `false` to keep the current
   /// value. May be async. The default accepts every value.
-  final FutureOr<bool> Function(dynamic value) onChanged;
+  final FutureOr<bool> Function(T value) onChanged;
 
   /// Shows a reset button beside the tile, which [reset]s it to
   /// [defaultval]. Disabled while the tile is disabled or already at its
@@ -769,11 +816,11 @@ class SettingTile<T> {
 
   /// Sliders: called with every value while dragging; [onChanged] runs once
   /// on release.
-  final void Function(dynamic value)? onChanging;
+  final void Function(T value)? onChanging;
 
   /// Maps the edited value before [onChanged] and storage (for example to
   /// round or convert units).
-  final Future<dynamic> Function(dynamic value)? modifyToValue;
+  final FutureOr<T> Function(T value)? modifyToValue;
 
   /// [SettingTileType.heading]: makes it a tappable row.
   final void Function(BuildContext context)? onTap;
@@ -901,6 +948,11 @@ class SettingTile<T> {
   /// [SettingTileType.imageGallery]: below this width the images stack.
   final double minGalleryWidth;
 
+  // subcategories --------------------------------------------------------
+
+  /// [SettingTileType.subcategory]: the category whose page the row opens.
+  final SettingCategory? category;
+
   static FutureOr<bool> _accept(_) => true;
 
   /// Creates a tile of any [type]; see [SettingTileType] for the fields each
@@ -918,8 +970,7 @@ class SettingTile<T> {
     this.isVisible = true,
     this.isAdvanced = false,
     this.showIndicator = true,
-    this.prerequisiteIdCategory,
-    this.prerequisiteIdTile,
+    this.prerequisiteId,
     this.prerequisiteIsInversed = false,
     this.prerequisiteHiddenStatus = SettingPrerequisiteHiddenStatus.disabled,
     this.onChanged = _accept,
@@ -958,6 +1009,7 @@ class SettingTile<T> {
     this.chart,
     this.images = const [],
     this.minGalleryWidth = 700,
+    this.category,
   }) : title = title ?? id;
 
   // Convenience constructors for tiles that only show something --------------
@@ -1004,16 +1056,46 @@ class SettingTile<T> {
 
   /// A row of buttons ([SettingTileType.buttons]); [enabled] false disables
   /// all of them.
-  const SettingTile.buttons(String id, List<SettingAction> actions, {bool isVisible = true, bool enabled = true})
-    : this._display(
-        SettingTileType.buttons,
-        id,
-        id,
-        null,
-        actions: actions,
-        isVisible: isVisible,
-        enabled: enabled,
-      );
+  const SettingTile.buttons(
+    String id,
+    List<SettingAction> actions, {
+    bool isVisible = true,
+    bool enabled = true,
+  }) : this._display(
+         SettingTileType.buttons,
+         id,
+         id,
+         null,
+         actions: actions,
+         isVisible: isVisible,
+         enabled: enabled,
+       );
+
+  /// A row that opens [category]'s page ([SettingTileType.subcategory]),
+  /// with the category's id, title and icon. Like any tile it can be hidden
+  /// ([isVisible]), disabled ([enabled]) or depend on a prerequisite.
+  SettingTile.subcategory(
+    SettingCategory category, {
+    String? subtitle,
+    bool isVisible = true,
+    bool enabled = true,
+    String? prerequisiteId,
+    bool prerequisiteIsInversed = false,
+    SettingPrerequisiteHiddenStatus prerequisiteHiddenStatus =
+        SettingPrerequisiteHiddenStatus.disabled,
+  }) : this._display(
+         SettingTileType.subcategory,
+         category.id,
+         category.title,
+         subtitle,
+         icon: category.icon,
+         isVisible: isVisible,
+         enabled: enabled,
+         prerequisiteId: prerequisiteId,
+         prerequisiteIsInversed: prerequisiteIsInversed,
+         prerequisiteHiddenStatus: prerequisiteHiddenStatus,
+         category: category,
+       );
 
   const SettingTile._display(
     this.type,
@@ -1024,16 +1106,16 @@ class SettingTile<T> {
     this.actions = const [],
     this.isVisible = true,
     this.enabled = true,
+    this.icon = kEmptyIcon,
+    this.prerequisiteId,
+    this.prerequisiteIsInversed = false,
+    this.prerequisiteHiddenStatus = SettingPrerequisiteHiddenStatus.disabled,
+    this.category,
   }) : key = '',
        defaultval = null as T,
-       icon = kEmptyIcon,
        color = null,
        isAdvanced = false,
        showIndicator = true,
-       prerequisiteIdCategory = null,
-       prerequisiteIdTile = null,
-       prerequisiteIsInversed = false,
-       prerequisiteHiddenStatus = SettingPrerequisiteHiddenStatus.disabled,
        onChanged = _accept,
        showReset = false,
        onChanging = null,
@@ -1082,7 +1164,9 @@ class SettingTile<T> {
     if (read != null) return read!();
     if (key.isEmpty) return defaultval;
     final stored = SettingsStorage.instance.get(key);
-    if (stored == null) return defaultval; // nothing stored (also for nullable T)
+    if (stored == null) {
+      return defaultval; // nothing stored (also for nullable T)
+    }
     if (stored is T) return stored as T;
     // Time ranges are stored as text (`08:00-17:00`).
     if (stored is String && defaultval is SettingTimeRange) {
@@ -1127,15 +1211,39 @@ class SettingTile<T> {
     return SettingsStorage.instance.set(key, value);
   }
 
+  /// Runs the commit chain for [value]: [modifyToValue], then [onChanged],
+  /// then [setValue] when that returns true. Returns whether it was stored.
+  ///
+  /// [SettingTileView] calls this. It takes [Object?] and runs inside the
+  /// tile, where `T` is the tile's own value type: reading [onChanged] or
+  /// [modifyToValue] through a `SettingTile<dynamic>` (any tile from a
+  /// `List<SettingTile>`) fails Dart's covariance check.
+  Future<bool> commit(Object? value) async {
+    var next = value as T;
+    if (modifyToValue != null) next = await modifyToValue!(next);
+    if (!await onChanged(next)) return false;
+    await setValue(next);
+    return true;
+  }
+
+  /// [onChanging] taking [Object?] (see [commit] for why), or null without
+  /// one.
+  void Function(Object?)? get reportChanging {
+    final report = onChanging;
+    return report == null ? null : (value) => report(value as T);
+  }
+
   /// Whether this tile's prerequisite (another tile's bool) is met. True
-  /// without a prerequisite. Needs a [SettingsMap] above [context] when there
-  /// is one (every [SettingsActivity] provides it).
-  bool isEnabled(BuildContext context) => inverseIf(
-    (prerequisiteIdCategory == null && prerequisiteIdTile == null)
-        ? true
-        : SettingsMap.of(context).getSettings(prerequisiteIdCategory!, prerequisiteIdTile!) == true,
-    condition: prerequisiteIsInversed,
-  );
+  /// without a prerequisite. Needs a [SettingsList] above [context] when
+  /// there is one (every [SettingsActivity] provides it).
+  bool isEnabled(BuildContext context) {
+    final id = prerequisiteId;
+    if (id == null) return true;
+    return inverseIf(
+      SettingsList.of(context).getSettings(id) == true,
+      condition: prerequisiteIsInversed,
+    );
+  }
 
   @override
   String toString() => 'SettingTile<$T>(${type.name} $id)';
@@ -1144,10 +1252,11 @@ class SettingTile<T> {
 void _noop() {}
 
 /// Returns `!value` when [condition] is true, else [value].
-bool inverseIf(bool value, {required bool condition}) => condition ? !value : value;
+bool inverseIf(bool value, {required bool condition}) =>
+    condition ? !value : value;
 
 /// What happens to a tile whose prerequisite
-/// ([SettingTile.prerequisiteIdTile]) is not met.
+/// ([SettingTile.prerequisiteId]) is not met.
 enum SettingPrerequisiteHiddenStatus {
   /// Shown greyed out and read-only (the default).
   disabled,
@@ -1190,16 +1299,20 @@ class SettingTimeRange {
   final int end;
 
   /// Whether [minutes] (since midnight) is within the range, ends included.
-  bool contains(int minutes) => start <= end ? minutes >= start && minutes <= end : minutes >= start || minutes <= end;
+  bool contains(int minutes) => start <= end
+      ? minutes >= start && minutes <= end
+      : minutes >= start || minutes <= end;
 
   /// This range with a new [start] and/or [end].
-  SettingTimeRange copyWith({int? start, int? end}) => SettingTimeRange(start ?? this.start, end ?? this.end);
+  SettingTimeRange copyWith({int? start, int? end}) =>
+      SettingTimeRange(start ?? this.start, end ?? this.end);
 
   /// A time of day typed as `HH:MM`, `H:MM`, `HHMM`, `HMM`, `HH` or `H`
   /// (also with `.` or `h` instead of `:`), in minutes since midnight; null
   /// when it is not a valid 24-hour time.
   static int? parseTime(String text) {
-    final match = RegExp(r'^(\d{1,2})(?:[:.h]?(\d{2}))?$').firstMatch(text.trim());
+    final match = RegExp(r'^(\d{1,2})(?:[:.h]?(\d{2}))?$')
+        .firstMatch(text.trim());
     if (match == null) return null;
     final hour = int.parse(match.group(1)!);
     final minute = int.parse(match.group(2) ?? '0');
@@ -1221,7 +1334,8 @@ class SettingTimeRange {
   }
 
   @override
-  bool operator ==(Object other) => other is SettingTimeRange && other.start == start && other.end == end;
+  bool operator ==(Object other) =>
+      other is SettingTimeRange && other.start == start && other.end == end;
 
   @override
   int get hashCode => Object.hash(start, end);

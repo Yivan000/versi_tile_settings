@@ -28,7 +28,7 @@
 library;
 
 export 'src/setting_tile.dart';
-export 'src/settings_map.dart';
+export 'src/settings_list.dart';
 export 'src/settings_storage.dart';
 export 'src/ui/setting_tile_view.dart';
 export 'src/ui/settings_activity.dart';

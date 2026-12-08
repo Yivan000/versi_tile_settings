@@ -1,7 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../setting_tile.dart';
-import '../settings_map.dart';
+import '../settings_list.dart';
 import '../settings_storage.dart';
 import 'setting_tile_view.dart';
 import 'settings_ui.dart';
@@ -10,16 +10,16 @@ import 'tile_logic.dart';
 /// A settings screen: the categories on the left, the selected category's
 /// tiles on the right (one pane at a time on narrow screens).
 ///
-/// The screen is described by [settingsMap]; the selected UI framework
+/// The screen is described by [settings]; the selected UI framework
 /// ([SettingsUi.framework]) draws it. Rebuild the screen (for example from a
-/// `Consumer` or `ListenableBuilder`) with a new map whenever screen-owned
-/// values change; the selected category survives because categories compare
-/// by id.
+/// `Consumer` or `ListenableBuilder`) with new categories whenever
+/// screen-owned values change; open pages keep their state because they are
+/// keyed by category id.
 ///
 /// ```dart
 /// SettingsActivity(
-///   settingsMap: {
-///     SettingCategory(id: 'camera1', title: 'Camera 1', icon: Icons.camera_alt): [
+///   settings: [
+///     SettingCategory(id: 'camera1', title: 'Camera 1', icon: Icons.camera_alt, tiles: [
 ///       SettingTile.heading('camera1Image', title: 'Image'),
 ///       SettingTile<double>(
 ///         type: .decimalSlider,
@@ -31,11 +31,16 @@ import 'tile_logic.dart';
 ///         max: 50,
 ///         unit: 'ms',
 ///       ),
-///     ],
-///     SettingCategory(id: 'about', title: 'About'): [
+///       SettingTile.subcategory(SettingCategory(
+///         id: 'camera1Advanced',
+///         title: 'Advanced',
+///         tiles: [...],
+///       )),
+///     ]),
+///     SettingCategory(id: 'about', title: 'About', tiles: [
 ///       SettingTile.description('aboutText', subtitle: 'Version 1.0'),
-///     ],
-///   },
+///     ]),
+///   ],
 /// )
 /// ```
 ///
@@ -46,17 +51,17 @@ class SettingsActivity extends StatefulWidget {
   /// Creates a settings screen.
   const SettingsActivity({
     super.key,
-    required this.settingsMap,
+    required this.settings,
     this.defaultCategoryIndex = 0,
     this.categoryListWidth = 200,
     this.maxPageWidth = 800,
   });
 
-  /// The categories (in list order) and each category's tiles (in page
-  /// order).
-  final Map<SettingCategory, List<SettingTile>> settingsMap;
+  /// The categories, in list order. Their subcategories are opened from
+  /// rows on their pages ([SettingTile.subcategory]).
+  final List<SettingCategory> settings;
 
-  /// Index into [settingsMap] of the category selected first. Changing it
+  /// Index into [settings] of the category selected first. Changing it
   /// selects that category.
   final int defaultCategoryIndex;
 
@@ -93,53 +98,50 @@ class _SettingsActivityState extends State<SettingsActivity> {
     super.dispose();
   }
 
-  Widget _page(int index) {
-    final category = widget.settingsMap.keys.elementAt(index);
-    return SettingsCategoryPage(
-      key: ValueKey(category.id),
-      categoryId: category.id,
-      maxWidth: widget.maxPageWidth,
-    );
-  }
-
   void _select(int index) {
     _currentCategoryIndex.value = index;
-    widget.settingsMap.keys.elementAt(index).onTap();
+    widget.settings[index].onTap();
   }
 
   @override
   Widget build(BuildContext context) {
-    return SettingsMap(
-      map: widget.settingsMap,
+    return SettingsList(
+      settings: widget.settings,
+      maxPageWidth: widget.maxPageWidth,
       child: Builder(
-        builder: (context) => SettingsUi.framework.buildLayout(
-          context,
-          SettingsLayoutDetails(
-            categories: widget.settingsMap.keys.toList(),
+        builder: (context) {
+          final scope = SettingsList.of(context);
+          return SettingsUi.framework.buildLayout(
+            context,
+            categories: widget.settings,
             selectedIndex: _currentCategoryIndex,
             select: _select,
-            buildPage: _page,
+            page: (index) => scope.page(widget.settings[index]),
             categoryListWidth: widget.categoryListWidth,
-          ),
-        ),
+          );
+        },
       ),
     );
   }
 }
 
-/// One category's page. Reads its tiles from the nearest [SettingsMap], so it
-/// shows the screen's latest tiles after every rebuild of the screen, and
-/// rebuilds when [SettingsStorage.instance] changes.
+/// One category's or subcategory's page. Reads its tiles from the nearest
+/// [SettingsList], so it shows the screen's latest tiles after every
+/// rebuild of the screen, and rebuilds when [SettingsStorage.instance]
+/// changes.
 ///
 /// It leaves out invisible and advanced tiles and tiles whose prerequisite
-/// hides them, builds a [SettingTileView] for each of the others, and hands
-/// them to [SettingsUi.buildPage]. [SettingsActivity] creates these through
-/// [SettingsLayoutDetails.buildPage].
+/// hides them, builds a keyed [SettingTileView] for each of the others, and
+/// hands them to [SettingsUi.buildPage]. Create it with [SettingsList.page].
 class SettingsCategoryPage extends StatefulWidget {
   /// The page of category [categoryId].
-  const SettingsCategoryPage({super.key, required this.categoryId, this.maxWidth = 800});
+  const SettingsCategoryPage({
+    super.key,
+    required this.categoryId,
+    this.maxWidth = 800,
+  });
 
-  /// Id of the category in the nearest [SettingsMap].
+  /// Id of the category or subcategory in the nearest [SettingsList].
   final String categoryId;
 
   /// Maximum width of the page's content.
@@ -168,48 +170,41 @@ class _SettingsCategoryPageState extends State<SettingsCategoryPage> {
 
   @override
   Widget build(BuildContext context) {
-    final entry = SettingsMap.of(context).map.entries.firstWhere(
-      (entry) => entry.key.id == widget.categoryId,
-    );
-    final tiles = <SettingsPageTile>[
-      for (final tile in entry.value)
-        if (tile.isVisible &&
-            !tile.isAdvanced &&
-            (tile.isEnabled(context) || tile.prerequisiteHiddenStatus != SettingPrerequisiteHiddenStatus.gone))
-          _pageTile(context, tile),
-    ];
+    final scope = SettingsList.of(context);
+    final category = scope.category(widget.categoryId);
     return SettingsUi.framework.buildPage(
       context,
-      SettingsPageDetails(
-        category: entry.key,
-        tiles: tiles,
-        maxWidth: widget.maxWidth,
-        reset: entry.key.showReset
-            ? () async {
-                await resetSettingTiles(entry.value);
-                entry.key.onReset?.call();
-              }
-            : null,
-      ),
+      category: category,
+      parent: scope.parentOf(category),
+      tiles: [
+        for (final tile in category.tiles)
+          if (tile.isVisible && !tile.isAdvanced) ?_view(context, tile),
+      ],
+      maxWidth: widget.maxWidth,
+      reset: category.showReset
+          ? () async {
+              await resetSettingTiles(category.allTiles);
+              category.onReset?.call();
+            }
+          : null,
     );
   }
 
-  SettingsPageTile _pageTile(BuildContext context, SettingTile tile) {
-    final prerequisiteMet =
-        tile.isEnabled(context) || tile.prerequisiteHiddenStatus != SettingPrerequisiteHiddenStatus.disabled;
-    return (
+  /// [tile]'s view, or null when its unmet prerequisite hides it.
+  SettingTileView<T>? _view<T>(BuildContext context, SettingTile<T> tile) {
+    final prerequisiteMet = tile.isEnabled(context);
+    final hidden = tile.prerequisiteHiddenStatus;
+    if (!prerequisiteMet && hidden == SettingPrerequisiteHiddenStatus.gone) {
+      return null;
+    }
+    return SettingTileView<T>(
+      key: ValueKey((tile.type, tile.id)),
       tile: tile,
-      enabled: tile.enabled && prerequisiteMet,
-      child: KeyedSubtree(
-        key: ValueKey((widget.categoryId, tile.type, tile.id)),
-        child: SettingTileView(
-          tile: tile,
-          prerequisiteMet: prerequisiteMet,
-          onStored: () {
-            if (mounted) setState(() {});
-          },
-        ),
-      ),
+      prerequisiteMet:
+          prerequisiteMet || hidden != SettingPrerequisiteHiddenStatus.disabled,
+      onStored: () {
+        if (mounted) setState(() {});
+      },
     );
   }
 }

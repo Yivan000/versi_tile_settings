@@ -2,8 +2,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../setting_tile.dart';
+import '../settings_list.dart';
 import '../settings_storage.dart';
 import '../utils.dart';
+import 'setting_tile_view.dart';
 import 'settings_activity.dart';
 import 'tile_logic.dart';
 
@@ -32,20 +34,22 @@ import 'tile_logic.dart';
 ///
 /// ## Writing a framework
 ///
-/// Extend this class (see the `versi_tile_settings_material3` package):
+/// Extend this class (see the `versi_tile_settings_material` package):
 ///
-/// * [buildLayout] gets a [SettingsLayoutDetails]: the categories, the
-///   selected index, a `select` callback and a builder for each category's
-///   page. It shows the category list and the selected page (side by side on
-///   wide screens).
-/// * [buildPage] gets a [SettingsPageDetails]: the category and its tiles,
-///   already built. It lays them out (scrolling, maximum width, the
-///   category's floating action).
+/// * [buildLayout] gets the categories, the selected index, a `select`
+///   callback and a builder for each category's page. It shows the category
+///   list and the selected page (side by side on wide screens).
+/// * [buildPage] gets the category (and, on a subcategory's page, its
+///   parent) and its tiles, already built as [SettingTileView]s. It lays them
+///   out (scrolling, maximum width, the category's floating action, a way
+///   back to the parent).
 /// * [setTileBuilders] sets [SettingTileType.builder] of every type to the
 ///   constructor of a [SettingTileWidget], which gets the tile, its value
 ///   converted to the type's value type, whether it is enabled, and an
 ///   `onChanged` callback that commits a new value (null while the tile is
-///   disabled).
+///   disabled). The [SettingTileType.subcategory] row opens its category's
+///   page: show [SettingsList.page] over the current page, then call
+///   [SettingCategory.onTap].
 ///
 /// Helpers shared by every framework: [SettingSliderLogic],
 /// [SettingNumberFieldLogic], [settingChoicesWithValue],
@@ -98,15 +102,52 @@ abstract class SettingsUi {
   /// The whole screen: the category list and the selected category's page
   /// (side by side on wide screens, one at a time on narrow ones).
   ///
-  /// Show only the categories whose [SettingCategory.isVisible] is true, and
-  /// call [SettingsLayoutDetails.select] when the user picks one. Rebuild the
-  /// list's selection from [SettingsLayoutDetails.selectedIndex].
-  Widget buildLayout(BuildContext context, SettingsLayoutDetails details);
+  /// Called by [SettingsActivity]:
+  ///
+  /// * [categories]: every category in list order, including hidden ones.
+  ///   Show only those whose [SettingCategory.isVisible] is true; indices
+  ///   refer to this list.
+  /// * [selectedIndex]: index into [categories] of the selected category;
+  ///   rebuild the list's selection from it.
+  /// * [select]: call when the user picks category `index`. It updates
+  ///   [selectedIndex] and runs [SettingCategory.onTap]; showing the page is
+  ///   up to the layout.
+  /// * [page]: the page of category `index` (a [SettingsCategoryPage] keyed
+  ///   by the category's id). Build a new one when showing another category.
+  /// * [categoryListWidth]: width of the category list beside the page on
+  ///   wide screens.
+  Widget buildLayout(
+    BuildContext context, {
+    required List<SettingCategory> categories,
+    required ValueListenable<int> selectedIndex,
+    required void Function(int index) select,
+    required Widget Function(int index) page,
+    required double categoryListWidth,
+  });
 
-  /// One category's page: [SettingsPageDetails.tiles] in a scrolling list no
-  /// wider than [SettingsPageDetails.maxWidth], the category's description
-  /// and floating action. Called again whenever a value changes.
-  Widget buildPage(BuildContext context, SettingsPageDetails details);
+  /// One category's page, called by [SettingsCategoryPage] and again
+  /// whenever a value changes:
+  ///
+  /// * [category]: show its [SettingCategory.description] at the top and its
+  ///   [SettingCategory.floatingAction] as a floating button.
+  /// * [parent]: for a subcategory's page, the category it was opened from
+  ///   (show a way back to it); null for a top-level category.
+  /// * [tiles]: the visible tiles in page order, already built and keyed, in
+  ///   a scrolling list centred within [maxWidth]. For a tile with
+  ///   [SettingTile.showReset] (see [SettingTileView.tile]), add a reset
+  ///   button that calls [SettingTile.reset], disabled while the tile is not
+  ///   [SettingTileView.enabled] or [SettingTile.isAtDefault].
+  /// * [reset]: with [SettingCategory.showReset], resets every tile of the
+  ///   category and calls [SettingCategory.onReset]; show a reset button at
+  ///   the end of the page that asks for confirmation first. Null otherwise.
+  Widget buildPage(
+    BuildContext context, {
+    required SettingCategory category,
+    SettingCategory? parent,
+    required List<SettingTileView> tiles,
+    required double maxWidth,
+    Future<void> Function()? reset,
+  });
 
   /// Sets [SettingTileType.builder] of every [SettingTileType]; called when
   /// this framework is selected ([framework]).
@@ -119,65 +160,4 @@ abstract class SettingsUi {
   /// }
   /// ```
   void setTileBuilders();
-}
-
-/// What [SettingsUi.buildLayout] needs to draw a settings screen.
-@immutable
-class SettingsLayoutDetails {
-  /// Creates layout details (built by [SettingsActivity]).
-  const SettingsLayoutDetails({
-    required this.categories,
-    required this.selectedIndex,
-    required this.select,
-    required this.buildPage,
-    required this.categoryListWidth,
-  });
-
-  /// Every category in list order, including hidden ones (skip those whose
-  /// [SettingCategory.isVisible] is false; indices refer to this list).
-  final List<SettingCategory> categories;
-
-  /// Index into [categories] of the selected category.
-  final ValueListenable<int> selectedIndex;
-
-  /// Call when the user picks category [index]: updates [selectedIndex] and
-  /// runs [SettingCategory.onTap]. Showing the page is up to the layout.
-  final void Function(int index) select;
-
-  /// The page of category [index] (a [SettingsCategoryPage] keyed by the
-  /// category's id). Build a new one when showing another category.
-  final Widget Function(int index) buildPage;
-
-  /// Width of the category list beside the page on wide screens.
-  final double categoryListWidth;
-}
-
-/// One tile on a page ([SettingsPageDetails.tiles]): the tile, whether it
-/// is enabled (with its prerequisite), and its widget, already built and
-/// keyed.
-typedef SettingsPageTile = ({SettingTile tile, bool enabled, Widget child});
-
-/// What [SettingsUi.buildPage] needs to draw one category's page.
-@immutable
-class SettingsPageDetails {
-  /// Creates page details (built by [SettingsCategoryPage]).
-  const SettingsPageDetails({required this.category, required this.tiles, required this.maxWidth, this.reset});
-
-  /// The category; show its [SettingCategory.description] at the top and its
-  /// [SettingCategory.floatingAction] as a floating button.
-  final SettingCategory category;
-
-  /// The visible tiles in page order. Show each [SettingsPageTile.child];
-  /// for a tile with [SettingTile.showReset], add a reset button that calls
-  /// [SettingTile.reset] (disabled while the tile is not enabled or
-  /// [SettingTile.isAtDefault]).
-  final List<SettingsPageTile> tiles;
-
-  /// The page's maximum content width; centre the tiles within it.
-  final double maxWidth;
-
-  /// With [SettingCategory.showReset]: resets every tile of the category and
-  /// calls [SettingCategory.onReset]. Show a reset button at the end of the
-  /// page that asks for confirmation first. Null otherwise.
-  final Future<void> Function()? reset;
 }

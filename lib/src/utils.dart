@@ -38,8 +38,7 @@ T onPlatform<T>({
       _ => all,
     };
 
-/// Makes [onPlatform] act as if running on this platform (`'web'`,
-/// `'android'`, `'ios'`, `'windows'`, `'macos'`, `'linux'` or `'fuchsia'`).
+/// Makes [onPlatform] act as if running on this platform.
 /// Null (the default) uses the real platform. For tests only; reset it in a
 /// tear-down.
 @visibleForTesting

@@ -17,7 +17,7 @@ import '../setting_tile.dart';
 ///
 /// [SettingsCategoryPage] builds one per visible tile; use it directly only
 /// to show a tile outside a [SettingsActivity].
-class SettingTileView extends StatelessWidget {
+class SettingTileView<T> extends StatelessWidget {
   /// Shows [tile].
   const SettingTileView({
     super.key,
@@ -27,13 +27,17 @@ class SettingTileView extends StatelessWidget {
   });
 
   /// The tile to show.
-  final SettingTile tile;
+  final SettingTile<T> tile;
 
   /// False greys the tile out (its prerequisite tile is off).
   final bool prerequisiteMet;
 
   /// Called after a new value was stored under the tile's key.
   final VoidCallback? onStored;
+
+  /// Whether the tile takes input: [SettingTile.enabled] and
+  /// [prerequisiteMet].
+  bool get enabled => tile.enabled && prerequisiteMet;
 
   @override
   Widget build(BuildContext context) {
@@ -46,19 +50,15 @@ class SettingTileView extends StatelessWidget {
   }
 
   /// Runs the commit chain for [next] (see the class documentation).
-  Future<void> _commit(dynamic next) async {
-    if (tile.modifyToValue != null) next = await tile.modifyToValue!(next);
-    if (await tile.onChanged(next)) {
-      await tile.setValue(next);
-      onStored?.call();
-    }
+  Future<void> _commit(Object? value) async {
+    if (await tile.commit(value)) onStored?.call();
   }
 
-  Widget _build(BuildContext context, dynamic value) => tile.type.build(
+  Widget _build(BuildContext context, T value) => tile.type.build(
     tile,
     value: value,
-    enabled: tile.enabled && prerequisiteMet,
+    enabled: enabled,
     onChanged: _commit,
-    onChanging: tile.onChanging,
+    onChanging: tile.reportChanging,
   );
 }
