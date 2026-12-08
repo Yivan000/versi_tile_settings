@@ -1,0 +1,6 @@
+analyzer:
+  exclude:
+    - build/**
+    # The Material 3 framework is its own package with its own analysis.
+    - material3/**
+include: package:flutter_lints/flutter.yaml

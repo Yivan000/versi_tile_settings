@@ -1,0 +1,22 @@
+name: versi_tile_settings
+description: >-
+  Declarative settings screens for Flutter: categories of typed SettingTiles
+  (toggles, sliders, fields, choices, buttons, messages, images, charts,
+  formulas) with pluggable value storage and a pluggable UI framework (see
+  the versi_tile_settings_material3 package). Has no knowledge of the app that
+  uses it and no Material, Cupertino or Fluent dependency.
+version: 2.0.0
+publish_to: 'none'
+
+environment:
+  sdk: ^3.13.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+  shared_preferences: ^2.5.6
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
