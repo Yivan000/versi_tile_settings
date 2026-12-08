@@ -18,12 +18,11 @@ versi_tile_settings/         core: model, storage, SettingsActivity, framework i
       settings_activity.dart SettingsActivity, SettingsCategoryPage
       setting_tile_view.dart SettingTileView (value reading, commit chain)
       tile_logic.dart        SettingSliderLogic, SettingNumberFieldLogic, choice helpers, runSettingAction
-versi_tile_settings_material3/   a separate package beside this one: the Material 3 framework (desktop-first)
 ```
 
 The core depends only on `flutter` (widgets layer, no Material/Cupertino) and
 `shared_preferences`. Everything that looks like a design system lives in a
-framework package such as `versi_tile_settings_material3`.
+framework package such as `versi_tile_settings_material`.
 
 ## Setup in `main()`
 
@@ -32,7 +31,7 @@ Two global settings, once, before the first screen is built:
 ```dart
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:versi_tile_settings_material3/versi_tile_settings_material3.dart'; // re-exports versi_tile_settings
+import 'package:versi_tile_settings_material/versi_tile_settings_material.dart'; // re-exports versi_tile_settings
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
